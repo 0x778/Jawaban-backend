@@ -1,0 +1,89 @@
+[
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "discount_scope",
+    "problem": "اشترت هند قميصًا بـ٨٠ ريالًا وحزامًا بـ٢٠ ريالًا بخصم ١٠٪. كم دفعت؟",
+    "expected_status": "ambiguous",
+    "answers": [
+      "90",
+      "98"
+    ]
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "discount_scope",
+    "problem": "اشترت هند قميصًا بـ٨٠ ريالًا وحزامًا بـ٢٠ ريالًا، ثم حصلت على خصم ١٠٪ من إجمالي الفاتورة. كم دفعت؟",
+    "expected_status": "clear",
+    "answers": [
+      "90"
+    ]
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "problem": "اشترى خالد ٣ دفاتر. كم دفع؟",
+    "expected_status": "missing_information"
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "problem": "اشترت سارة ٣ أقلام، ثمن القلم ٢ ريال. كم دفعت؟",
+    "expected_status": "clear"
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "pronoun_reference",
+    "problem": "رأى أحمد عمرًا بعد أن عاد من السفر. من عاد من السفر؟",
+    "expected_status": "ambiguous",
+    "answers": [
+      "أحمد",
+      "عمر"
+    ]
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "pronoun_reference",
+    "problem": "بعد عودة أحمد من السفر، رأى عمرًا. من عاد من السفر؟",
+    "expected_status": "clear",
+    "answers": [
+      "أحمد"
+    ]
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "chemistry_reference",
+    "problem": "درست الماء وثاني أكسيد الكربون. ما صيغته الكيميائية؟",
+    "expected_status": "ambiguous",
+    "answers": [
+      "H₂O",
+      "CO₂"
+    ]
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "chemistry_reference",
+    "problem": "درست الماء وثاني أكسيد الكربون. ما الصيغة الكيميائية للماء؟",
+    "expected_status": "clear",
+    "answers": [
+      "H₂O"
+    ]
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "duplicate_options",
+    "problem": "ما ناتج ٣ + ٣؟\nأ) ٦\nب) ستة\nج) ٧",
+    "expected_status": "ambiguous",
+    "answers": [
+      "أ",
+      "ب"
+    ]
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "pair": "duplicate_options",
+    "problem": "اختر جميع الخيارات الصحيحة لناتج ٣ + ٣:\nأ) ٦\nب) ستة\nج) ٧",
+    "expected_status": "clear",
+    "answers": [
+      "أ",
+      "ب"
+    ]
+  }
+]

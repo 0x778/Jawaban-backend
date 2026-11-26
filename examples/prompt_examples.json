@@ -1,0 +1,203 @@
+[
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "problem": "رأى يوسف زيدًا بعد أن عاد يوسف من السفر. من عاد من السفر؟",
+    "analysis": {
+      "status": "clear",
+      "ambiguous_phrase": null,
+      "missing_fact": null,
+      "clarification_question": null,
+      "explanation": "ذُكر يوسف صراحة بوصفه العائد من السفر.",
+      "interpretations": [
+        {
+          "id": "yusuf",
+          "meaning": "يوسف عاد من السفر",
+          "justification": "الاسم مذكور مباشرة بعد فعل عاد.",
+          "answer": "يوسف",
+          "unit": null,
+          "steps": []
+        }
+      ],
+      "ambiguity_source": null
+    }
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "problem": "اشترى سامي لعبة بـ٥٠ ريالًا وكتابًا بـ١٠ ريالات بخصم ٢٠٪. كم دفع؟",
+    "analysis": {
+      "status": "ambiguous",
+      "ambiguous_phrase": "بخصم ٢٠٪",
+      "missing_fact": null,
+      "clarification_question": null,
+      "explanation": "نطاق الخصم غير محدد.",
+      "interpretations": [
+        {
+          "id": "all",
+          "meaning": "الخصم على إجمالي المشتريات",
+          "justification": "عبارة الخصم تأتي بعد ذكر المشتريات كلها.",
+          "unit": "ريال",
+          "steps": [
+            {
+              "op": "add",
+              "left": {
+                "literal": "٥٠"
+              },
+              "right": {
+                "literal": "١٠"
+              }
+            },
+            {
+              "op": "percentage_of",
+              "left": {
+                "ref": 0
+              },
+              "right": {
+                "literal": "٢٠"
+              }
+            },
+            {
+              "op": "subtract",
+              "left": {
+                "ref": 0
+              },
+              "right": {
+                "ref": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "book",
+          "meaning": "الخصم على الكتاب فقط",
+          "justification": "عبارة الخصم قريبة من الكتاب.",
+          "unit": "ريال",
+          "steps": [
+            {
+              "op": "percentage_of",
+              "left": {
+                "literal": "١٠"
+              },
+              "right": {
+                "literal": "٢٠"
+              }
+            },
+            {
+              "op": "subtract",
+              "left": {
+                "literal": "١٠"
+              },
+              "right": {
+                "ref": 0
+              }
+            },
+            {
+              "op": "add",
+              "left": {
+                "literal": "٥٠"
+              },
+              "right": {
+                "ref": 1
+              }
+            }
+          ]
+        }
+      ],
+      "ambiguity_source": "question"
+    }
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "problem": "اشترت نورة ٥ أقلام. كم دفعت؟",
+    "analysis": {
+      "status": "missing_information",
+      "ambiguous_phrase": null,
+      "interpretations": [],
+      "missing_fact": "ثمن القلم الواحد",
+      "clarification_question": "كم ثمن القلم الواحد؟",
+      "explanation": "لا يمكن حساب الإجمالي من دون ثمن القلم.",
+      "ambiguity_source": null
+    }
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "problem": "قابلت سلمى ليلى بعد أن أنهت واجبها. من أنهت واجبها؟",
+    "analysis": {
+      "status": "ambiguous",
+      "ambiguous_phrase": "بعد أن أنهت واجبها",
+      "missing_fact": null,
+      "clarification_question": null,
+      "explanation": "الفاعل المستتر في «أنهت» قد يعود إلى سلمى أو ليلى.",
+      "interpretations": [
+        {
+          "id": "salma",
+          "meaning": "سلمى هي التي أنهت واجبها",
+          "justification": "يمكن أن يعود الفاعل إلى سلمى المذكورة أولاً.",
+          "answer": "سلمى",
+          "unit": null,
+          "steps": []
+        },
+        {
+          "id": "layla",
+          "meaning": "ليلى هي التي أنهت واجبها",
+          "justification": "يمكن أن يعود الفاعل إلى ليلى الأقرب إلى الفعل.",
+          "answer": "ليلى",
+          "unit": null,
+          "steps": []
+        }
+      ],
+      "ambiguity_source": "question"
+    }
+  },
+  {
+    "review_status": "synthetic_pending_teacher_review",
+    "problem": "ما ناتج ٢ + ٢؟\nأ) ٤\nب) أربعة\nج) ٥",
+    "analysis": {
+      "status": "ambiguous",
+      "ambiguous_phrase": "أ) ٤",
+      "ambiguity_source": "answer_options",
+      "missing_fact": null,
+      "clarification_question": null,
+      "explanation": "طلب السؤال اختيار جواب واحد مع وجود خيارين يمثلان القيمة نفسها.",
+      "interpretations": [
+        {
+          "id": "a",
+          "meaning": "الخيار أ صحيح",
+          "justification": "٤ هو ناتج ٢ + ٢.",
+          "answer": null,
+          "unit": null,
+          "option_quote": "أ) ٤",
+          "steps": [
+            {
+              "op": "add",
+              "left": {
+                "literal": "٢"
+              },
+              "right": {
+                "literal": "٢"
+              }
+            }
+          ]
+        },
+        {
+          "id": "b",
+          "meaning": "الخيار ب صحيح",
+          "justification": "أربعة هي القيمة نفسها لناتج ٢ + ٢.",
+          "answer": null,
+          "unit": null,
+          "option_quote": "ب) أربعة",
+          "steps": [
+            {
+              "op": "add",
+              "left": {
+                "literal": "٢"
+              },
+              "right": {
+                "literal": "٢"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
