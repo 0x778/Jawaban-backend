@@ -96,13 +96,26 @@ def test_upload_sends_one_question_per_request_in_order(monkeypatch):
 
     def handler(request):
         payload = json.loads(request.content)
-        assert payload["response_format"]["json_schema"]["name"] == "ProposedAnalysis"
-        _, _, encoded_problem = payload["messages"][1]["content"].partition(": ")
-        problem = json.loads(encoded_problem)
+        schema_name = payload["response_format"]["json_schema"]["name"]
+        if schema_name == "AlternativeReview":
+            data = json.loads(payload["messages"][1]["content"])
+            assert data["stem"] == calls[-1]
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "stop",
+                "message": {"content": '{"ambiguous_phrase":null,"alternative":null}'},
+            }]})
+        assert schema_name == "ProposedStemAnalysis"
+        problem = payload["messages"][1]["content"]
         assert isinstance(problem, str)
         calls.append(problem)
         result = analysis("clear")
         result["explanation"] = problem
+        target = {"quantity": "الصيغة الكيميائية", "applies_to": "الماء", "scope": "other"}
+        result.update(target=target, requested_quote="ما الصيغة الكيميائية للماء؟", explicit_constraints=[], open_phrases=[])
+        result["interpretations"][0].update(
+            target=target, stem_quote="للماء", contradicts_stem=False, intermediate_only=False,
+            requires_calculation=False,
+        )
         return httpx.Response(200, json={"choices": [{
             "finish_reason": "stop",
             "message": {"content": json.dumps(result, ensure_ascii=False)},

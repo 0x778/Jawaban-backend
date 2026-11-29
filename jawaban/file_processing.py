@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import re
+from typing import NamedTuple
 
 from docx import Document
 from pypdf import PdfReader
@@ -47,10 +48,54 @@ def extract_text(filename: str, data: bytes) -> str:
 
 
 _NUMBERED = re.compile(r"^(?:س(?:ؤال)?\s*)?[0-9٠-٩۰-۹]+[).:،-]\s*")
-_OPTION = re.compile(r"^[أبجدهABCDabcd][).:-]\s*")
-_ANSWER_KEY = re.compile(r"^(?:الإجابة|الإجابات|مفتاح الإجابة|الحل النموذجي)\b")
-_OPTIONS_HEADER = re.compile(r"^الخيارات\s*[:：]?")
+_OPTION_MARKER = r"(?:[-•]\s+)?(?:[أبجده]|هـ|[A-E])[).:：-]\s*"
+_OPTION = re.compile(rf"^{_OPTION_MARKER}", re.IGNORECASE)
+_ANSWER_KEY_PATTERN = (
+    r"(?:(?:الإجابة\s+(?:النموذجية|الصحيحة)|مفتاح الإجابة|الحل النموذجي)\b"
+    r"|(?:الإجابة|الإجابات|answer key|model answer|answer)\s*(?:[:：]|$))"
+)
+_ANSWER_KEY = re.compile(rf"^{_ANSWER_KEY_PATTERN}", re.IGNORECASE)
+_OPTIONS_HEADER_PATTERN = r"(?:الخيارات|الاختيارات|خيارات الإجابة|choices|options)\s*(?:[:：]\s*|$)"
+_OPTIONS_HEADER = re.compile(rf"^{_OPTIONS_HEADER_PATTERN}", re.IGNORECASE)
+_INLINE_SECTION = re.compile(
+    rf"(?<=[؟?.])[^\S\r\n]+(?={_OPTION_MARKER}|{_OPTIONS_HEADER_PATTERN}|{_ANSWER_KEY_PATTERN})",
+    re.IGNORECASE,
+)
 _QUESTION_END = re.compile(r"[؟?]\s*$")
+
+
+class AnswerChoice(NamedTuple):
+    quote: str
+    value: str
+
+
+def question_parts(problem: str) -> tuple[str, list[AnswerChoice]]:
+    """Extract the stem and choices. Keep the answer key outside the stem."""
+    stem_lines = []
+    choices = []
+    in_choices = False
+    for raw_line in problem.splitlines():
+        for line in _INLINE_SECTION.split(raw_line.strip(), maxsplit=1):
+            if _ANSWER_KEY.match(line):
+                return "\n".join(stem_lines).strip(), choices
+            header = _OPTIONS_HEADER.match(line)
+            if header:
+                in_choices = True
+                line = line[header.end():]
+            if not in_choices and not _OPTION.match(line):
+                stem_lines.append(line)
+                continue
+            in_choices = True
+            line = re.split(rf"\s+(?={_ANSWER_KEY_PATTERN})", line, maxsplit=1, flags=re.IGNORECASE)[0]
+            if _OPTION.match(line):
+                values = re.split(rf"\s+(?={_OPTION_MARKER})", line, flags=re.IGNORECASE)
+            else:
+                values = re.split(r"[,،;؛]", line)
+            for value in values:
+                quote = value.strip()
+                if quote:
+                    choices.append(AnswerChoice(quote, _OPTION.sub("", quote, count=1)))
+    return "\n".join(stem_lines).strip(), choices
 
 
 def _is_answer_line(line: str) -> bool:

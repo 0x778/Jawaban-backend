@@ -1,70 +1,63 @@
-"""A narrow deterministic check for duplicate correct arithmetic choices."""
+"""Match answers already derived from the stem to the supplied choices."""
 
 import re
-from decimal import Decimal, InvalidOperation
+import unicodedata
+from decimal import Decimal
 
-from .arithmetic import VerificationError, calculate, normalize_digits, numeric_tokens
-from .schemas import Analysis, Interpretation, Operand, Step
+from .arithmetic import cardinal_word, normalize_digits
+from .file_processing import AnswerChoice
+from .schemas import Analysis, Interpretation
 
-_OPTION = re.compile(r"^(أ|ب|ج|د|هـ|ه|A|B|C|D)[).:-]\s*(.+)$", re.IGNORECASE)
-_EXPRESSION = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([+\-×*÷/])\s*([0-9]+(?:\.[0-9]+)?)")
-_WORDS = {
-    "صفر": 0, "واحد": 1, "واحدة": 1, "اثنان": 2, "اثنين": 2,
-    "اثنتان": 2, "اثنتين": 2, "ثلاثة": 3, "ثلاث": 3,
-    "أربعة": 4, "اربعة": 4, "أربع": 4, "خمسة": 5, "خمس": 5,
-    "ستة": 6, "ست": 6, "سبعة": 7, "سبع": 7,
-    "ثمانية": 8, "ثمان": 8, "تسعة": 9, "تسع": 9, "عشرة": 10, "عشر": 10,
-}
-_OPERATIONS = {"+": "add", "-": "subtract", "×": "multiply", "*": "multiply", "÷": "divide", "/": "divide"}
+_NUMERIC_ANSWER = re.compile(r"^([+-]?[0-9]+(?:\.[0-9]+)?)(?:\s+(.+))?$")
 
 
-def _choice_number(value: str) -> Decimal | None:
-    cleaned = normalize_digits(value).strip().strip(".، ")
-    if cleaned in _WORDS:
-        return Decimal(_WORDS[cleaned])
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", cleaned):
-        return None
-    try:
-        return Decimal(cleaned)
-    except InvalidOperation:
-        return None
+def _normalize(value: str) -> str:
+    text = unicodedata.normalize("NFC", normalize_digits(value))
+    text = "".join(
+        char for char in text
+        if not ("\u064b" <= char <= "\u0652" or char in "\u0670\u0640")
+    )
+    return " ".join(text.casefold().strip(" .،؛").split())
 
 
-def duplicate_correct_options(problem: str) -> Analysis | None:
-    """Recognize two equivalent correct choices for one explicit binary expression."""
-    if re.search(r"اختر\s+(?:جميع|كل)|(?:حدّد|حدد)\s+(?:جميع|كل)", problem):
-        return None
-    choices: list[tuple[str, str, str]] = []
-    stem_lines: list[str] = []
-    for raw_line in problem.splitlines():
-        line = raw_line.strip()
-        match = _OPTION.match(line)
-        if match:
-            choices.append((match.group(1), match.group(2), line))
-        elif not choices:
-            stem_lines.append(line)
-    if len(choices) < 2:
-        return None
-    stem = "\n".join(stem_lines)
-    stem = re.sub(r"^\s*(?:س(?:ؤال)?\s*)?[0-9٠-٩۰-۹]+[).:-]\s*", "", stem)
-    normalized = normalize_digits(stem)
-    matches = list(_EXPRESSION.finditer(normalized))
-    if len(matches) != 1 or len(numeric_tokens(stem)) != 2:
-        return None
-    left, operator, right = matches[0].groups()
-    try:
-        step = Step(op=_OPERATIONS[operator], left=Operand(literal=left), right=Operand(literal=right))
-        answer = calculate([step], problem)
-    except (VerificationError, ValueError):
-        return None
-    correct = [(label, quote) for label, value, quote in choices if _choice_number(value) == Decimal(answer)]
-    if len(correct) != 2:
-        return None
-    interpretations = [
-        Interpretation(id=label, meaning=f"الخيار {label} صحيح", justification=f"قيمة هذا الخيار تساوي ناتج {left} {operator} {right}.",
-                       answer=answer, option_quote=quote)
-        for label, quote in correct
-    ]
-    return Analysis(status="ambiguous", ambiguous_phrase=correct[0][1], ambiguity_source="answer_options",
-                    interpretations=interpretations, missing_fact=None, clarification_question=None,
-                    explanation="طلب السؤال إجابة واحدة، لكن خيارين منفصلين يمثلان القيمة الصحيحة نفسها.")
+def _numeric_value(value: str) -> tuple[Decimal, str] | None:
+    if (cardinal := cardinal_word(value)) is not None:
+        return Decimal(cardinal), ""
+    match = _NUMERIC_ANSWER.fullmatch(value)
+    if match:
+        return Decimal(match[1]), match[2] or ""
+    return None
+
+
+def _matches(choice: AnswerChoice, reading: Interpretation) -> bool:
+    if not reading.answer:
+        return False
+    value, answer = _normalize(choice.value), _normalize(reading.answer)
+    if answer == value:
+        return True
+    expected, offered = _numeric_value(answer), _numeric_value(value)
+    if expected is None or offered is None or expected[0] != offered[0]:
+        return False
+    unit = expected[1] or _normalize(reading.unit or "")
+    return not offered[1] or bool(unit and unit.removesuffix("ا") == offered[1].removesuffix("ا"))
+
+
+def answers_equivalent(left: Interpretation, right: Interpretation) -> bool:
+    if left.answer is None or right.answer is None:
+        return False
+    left_answer, right_answer = _normalize(left.answer), _normalize(right.answer)
+    left_number, right_number = _numeric_value(left_answer), _numeric_value(right_answer)
+    if left_number is None or right_number is None:
+        return left_answer == right_answer
+    left_unit = left_number[1] or _normalize(left.unit or "")
+    right_unit = right_number[1] or _normalize(right.unit or "")
+    return left_number[0] == right_number[0] and (
+        not left_unit or not right_unit or left_unit.removesuffix("ا") == right_unit.removesuffix("ا")
+    )
+
+
+def compare_choices(analysis: Analysis, choices: list[AnswerChoice]) -> Analysis:
+    """Match options after classification, without changing the stem result."""
+    for reading in analysis.interpretations:
+        reading.option_quote = next((choice.quote for choice in choices if _matches(choice, reading)), None)
+    return analysis
