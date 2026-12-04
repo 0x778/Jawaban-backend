@@ -3,9 +3,13 @@ import re
 import unicodedata
 from pydantic import ValidationError
 from .arithmetic import VerificationError, calculate, numeric_tokens
+from .file_processing import question_parts
 from .provider import Provider, ServiceError
-from .schemas import Analysis, FileQuestion, Interpretation, ProposedAnalysis, ProposedRewrite, MAX_PROBLEM_LENGTH
-from .option_checks import duplicate_correct_options
+from .schemas import (
+    Analysis, FileQuestion, Interpretation, ProposedAnalysis, ProposedInterpretation, ProposedRewrite,
+    ProposedStemAnalysis, RequestedQuantity, MAX_PROBLEM_LENGTH,
+)
+from .option_checks import answers_equivalent, compare_choices
 
 
 _NUMBER_PREFIX_RE = re.compile(r"^(?:س(?:ؤال)?\s*)?[0-9٠-٩۰-۹]+[).:،-]\s*")
@@ -17,7 +21,19 @@ def _content_words(value: str) -> Counter[str]:
     normalized = "".join(c for c in unicodedata.normalize("NFKD", value.lower()) if not unicodedata.combining(c))
     return Counter(word for word in re.findall(r"[^\W\d_]+", normalized) if len(word) >= 3)
 
-def verify(proposed: ProposedAnalysis, problem: str) -> Analysis:
+def _evaluate_reading(item: ProposedInterpretation, problem: str) -> Interpretation:
+    if not all(_has_text(value) for value in (item.id, item.meaning, item.justification)):
+        raise VerificationError("incomplete interpretation")
+    if item.option_quote is not None and item.option_quote not in problem:
+        raise VerificationError("option quote absent from problem")
+    answer = calculate(item.steps, problem) if item.steps else (item.answer.strip() if _has_text(item.answer) else None)
+    return Interpretation(id=item.id, meaning=item.meaning, justification=item.justification,
+                          answer=answer, unit=item.unit, option_quote=item.option_quote)
+
+
+def _validated_analysis(
+    proposed: ProposedAnalysis | ProposedStemAnalysis, problem: str, result: list[Interpretation],
+) -> Analysis:
     status = proposed.status
     items = proposed.interpretations
     if not _has_text(proposed.explanation):
@@ -37,40 +53,128 @@ def verify(proposed: ProposedAnalysis, problem: str) -> Analysis:
     elif status == "unsupported":
         if items or proposed.ambiguous_phrase is not None or proposed.ambiguity_source is not None or proposed.missing_fact is not None or proposed.clarification_question is not None:
             raise VerificationError("invalid unsupported fields")
-    result = []
-    for item in items:
-        if not all(_has_text(x) for x in (item.id, item.meaning, item.justification)):
-            raise VerificationError("incomplete interpretation")
-        if item.option_quote is not None and item.option_quote not in problem:
-            raise VerificationError("option quote absent from problem")
-        answer = calculate(item.steps, problem) if item.steps else (item.answer.strip() if _has_text(item.answer) else None)
-        result.append(Interpretation(id=item.id, meaning=item.meaning, justification=item.justification,
-                                     answer=answer, unit=item.unit, option_quote=item.option_quote))
     if status == "ambiguous" and (result[0].id == result[1].id or result[0].meaning.strip() == result[1].meaning.strip()):
         raise VerificationError("interpretations must differ")
     if status == "ambiguous" and proposed.ambiguity_source == "answer_options" and result[0].option_quote == result[1].option_quote and result[0].answer == result[1].answer:
         raise VerificationError("one ambiguous option needs two different answers")
-    if status == "ambiguous" and proposed.ambiguity_source != "answer_options" and all(item.steps for item in items) and result[0].answer == result[1].answer:
-        raise VerificationError("arithmetic interpretations must have different answers")
+    if status == "ambiguous" and proposed.ambiguity_source != "answer_options":
+        if not all(item.answer is not None for item in result) or answers_equivalent(*result):
+            raise VerificationError("stem ambiguity requires different final answers")
     return Analysis(status=status, ambiguous_phrase=proposed.ambiguous_phrase, ambiguity_source=proposed.ambiguity_source,
                     interpretations=result,
                     missing_fact=proposed.missing_fact, clarification_question=proposed.clarification_question,
                     explanation=proposed.explanation)
 
+def verify(proposed: ProposedAnalysis | ProposedStemAnalysis, problem: str) -> Analysis:
+    return _validated_analysis(proposed, problem, [_evaluate_reading(item, problem) for item in proposed.interpretations])
+
+
+def _same_target(requested: RequestedQuantity, candidate: RequestedQuantity) -> bool:
+    def normalize(value: str) -> str:
+        return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+    for fixed, resolved in ((requested.quantity, candidate.quantity), (requested.applies_to, candidate.applies_to)):
+        if not resolved or not normalize(resolved):
+            return False
+        if fixed is not None and normalize(fixed) != normalize(resolved):
+            return False
+    return candidate.scope != "unspecified" and (requested.scope == "unspecified" or requested.scope == candidate.scope)
+
+
+def verify_stem(proposed: ProposedStemAnalysis, stem: str) -> Analysis:
+    if proposed.ambiguity_source == "answer_options":
+        raise VerificationError("stem analysis cannot classify answer choices")
+    if any(not quote.strip() or quote not in stem for quote in (*proposed.explicit_constraints, *proposed.open_phrases)):
+        raise VerificationError("constraints and open phrases need verbatim stem quotes")
+    if proposed.status in {"missing_information", "unsupported"}:
+        return verify(proposed, stem)
+
+    target = proposed.target
+    quote = proposed.requested_quote
+    if target is None or any(value is not None and not value.strip() for value in (target.quantity, target.applies_to)):
+        raise VerificationError("requested target must name fixed fields and leave unresolved fields null")
+    if not quote or not quote.strip() or quote not in stem:
+        raise VerificationError("requested quantity needs a verbatim stem quote")
+
+    readings = [
+        item for item in proposed.interpretations
+        if item.stem_quote.strip() and item.stem_quote in stem
+        and not item.contradicts_stem and not item.intermediate_only
+        and item.option_quote is None and _same_target(target, item.target)
+    ]
+    if not 1 <= len(readings) <= 2:
+        raise VerificationError("expected one or two grounded readings")
+    if len(readings) == 1 and proposed.open_phrases and proposed.status == "clear":
+        raise VerificationError("test the alternative for each open phrase before returning clear")
+
+    verified = []
+    for item in readings:
+        if item.requires_calculation and not item.steps:
+            raise VerificationError("a calculated answer needs executable steps")
+        reading = _evaluate_reading(item, stem)
+        if not reading.answer:
+            raise VerificationError("grounded reading needs a final answer")
+        reading.stem_quote = item.stem_quote
+        reading.target = item.target
+        verified.append(reading)
+
+    if len(verified) == 2 and answers_equivalent(*verified):
+        readings = readings[:1]
+        verified = verified[:1]
+    updates = {"interpretations": readings}
+    if len(readings) == 1:
+        updates.update(status="clear", ambiguous_phrase=None, ambiguity_source=None)
+        if proposed.status != "clear" or len(proposed.interpretations) != 1:
+            updates["explanation"] = readings[0].justification
+    else:
+        updates.update(status="ambiguous", ambiguity_source="question")
+    return _validated_analysis(proposed.model_copy(update=updates), stem, verified)
+
+
 class AnalysisService:
     def __init__(self, provider: Provider):
         self.provider = provider
 
+    async def _review_clear(self, proposed: ProposedStemAnalysis, stem: str, analysis: Analysis) -> Analysis:
+        reviewer = getattr(self.provider, "find_alternative", None)
+        if reviewer is None or proposed.target is None:
+            return analysis
+        accepted = analysis.interpretations[0]
+        original = next(item for item in proposed.interpretations if item.id == accepted.id)
+        try:
+            review = await reviewer(stem, accepted, proposed.target)
+            if review.ambiguous_phrase is not None and review.alternative is not None:
+                challenged = proposed.model_copy(update={
+                    "status": "ambiguous",
+                    "ambiguity_source": "question",
+                    "ambiguous_phrase": review.ambiguous_phrase,
+                    "interpretations": [original, review.alternative],
+                    "explanation": "يدعم المتن قراءتين تؤديان إلى جوابين مختلفين.",
+                })
+                result = verify_stem(challenged, stem)
+                if result.status == "ambiguous":
+                    return result
+        except (ServiceError, ValueError):
+            # A failed review does not discard an already verified stem answer.
+            pass
+        return analysis
+
     async def analyze(self, problem: str) -> Analysis:
-        checked_options = duplicate_correct_options(problem)
-        if checked_options is not None:
-            return checked_options
+        stem, choices = question_parts(problem)
         for corrective in (False, True):
             try:
-                proposed = await self.provider.analyze(problem, corrective=corrective)
-                if not isinstance(proposed, ProposedAnalysis):
-                    proposed = ProposedAnalysis.model_validate(proposed)
-                return verify(proposed, problem)
+                proposed = await self.provider.analyze(stem, corrective=corrective)
+                if isinstance(proposed, ProposedStemAnalysis):
+                    analysis = verify_stem(proposed, stem)
+                    if analysis.status == "clear":
+                        analysis = await self._review_clear(proposed, stem, analysis)
+                else:
+                    if not isinstance(proposed, ProposedAnalysis):
+                        proposed = ProposedAnalysis.model_validate(proposed)
+                    if proposed.ambiguity_source == "answer_options":
+                        raise VerificationError("stem analysis cannot classify answer choices")
+                    analysis = verify(proposed, stem)
+                return compare_choices(analysis, choices)
             except (ValueError, ValidationError, VerificationError):
                 if corrective:
                     raise ServiceError("analysis_unavailable")

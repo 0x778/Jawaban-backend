@@ -145,12 +145,12 @@ def test_language_and_chemistry_questions():
     assert response.status_code == 200
     assert response.json()["interpretations"][0]["answer"] == "H₂O"
 
-def test_textual_ambiguity_can_share_an_answer_and_rewrite():
+def test_textual_ambiguity_with_distinct_answers_and_rewrite():
     original = "قابلت سلمى ليلى بعد أن أنهت واجبها. من أنهت واجبها؟"
     revised = "بعد أن أنهت سلمى واجبها، قابلت ليلى. من أنهت واجبها؟"
     ambiguous = proposed("ambiguous", [
-        {"id": "salma", "meaning": "سلمى أنهت واجبها", "justification": "مرجع ممكن", "answer": "طالبة", "steps": []},
-        {"id": "layla", "meaning": "ليلى أنهت واجبها", "justification": "مرجع ممكن آخر", "answer": "طالبة", "steps": []},
+        {"id": "salma", "meaning": "سلمى أنهت واجبها", "justification": "مرجع ممكن", "answer": "سلمى", "steps": []},
+        {"id": "layla", "meaning": "ليلى أنهت واجبها", "justification": "مرجع ممكن آخر", "answer": "ليلى", "steps": []},
     ], "بعد أن أنهت واجبها")
     clear = proposed("clear", [{"id": "salma", "meaning": "سلمى أنهت واجبها", "justification": "ذُكر الاسم صراحة", "answer": "سلمى", "steps": []}])
     fake = FakeProvider([ambiguous, clear], [{"rewritten_problem": revised}])
@@ -190,15 +190,15 @@ def test_two_answer_choices_can_share_one_computed_value():
     with pytest.raises(VerificationError):
         verify(ProposedAnalysis.model_validate(wrong_quote), problem)
 
-def test_duplicate_correct_choices_are_detected_without_model_guessing():
+def test_duplicate_correct_choices_do_not_change_stem_classification():
     problem = "ما ناتج ٢ + ٢؟\nأ) ٤\nب) أربعة\nج) ٥"
-    fake = FakeProvider()
+    fake = FakeProvider([proposed("clear", [item("sum", "جمع العددين", [step("add", lit("٢"), lit("٢"))])])])
     response = client(fake).post("/api/analyze", json={"problem": problem})
     assert response.status_code == 200
-    assert response.json()["status"] == "ambiguous"
-    assert response.json()["ambiguity_source"] == "answer_options"
-    assert [item["answer"] for item in response.json()["interpretations"]] == ["4", "4"]
-    assert fake.analyze_calls == []
+    assert response.json()["status"] == "clear"
+    assert response.json()["ambiguity_source"] is None
+    assert [item["answer"] for item in response.json()["interpretations"]] == ["4"]
+    assert fake.analyze_calls == [("ما ناتج ٢ + ٢؟", False)]
 
     multi_select = "اختر جميع الخيارات الصحيحة لناتج ٢ + ٢:\nأ) ٤\nب) أربعة\nج) ٥"
     fake = FakeProvider([proposed("clear", [{"id": "all", "meaning": "اختيار كل الصحيح", "justification": "السؤال يجيز تعدد الخيارات", "answer": "أ وب", "steps": []}])])

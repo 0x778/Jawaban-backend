@@ -9,6 +9,11 @@ class AnalyzeRequest(BaseModel):
 class RewriteRequest(AnalyzeRequest):
     intended_meaning: str = Field(min_length=1, max_length=500)
 
+class RequestedQuantity(BaseModel):
+    quantity: str | None
+    applies_to: str | None
+    scope: Literal["total", "per_unit", "other", "unspecified"]
+
 class Interpretation(BaseModel):
     id: str
     meaning: str
@@ -16,6 +21,8 @@ class Interpretation(BaseModel):
     answer: str | None = None
     unit: str | None = None
     option_quote: str | None = None
+    stem_quote: str | None = None
+    target: RequestedQuantity | None = None
 
 class Analysis(BaseModel):
     status: Literal["clear", "ambiguous", "missing_information", "unsupported"]
@@ -48,6 +55,7 @@ class Operand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     literal: str | None = None
     ref: int | None = None
+    literal_quote: str | None = None
 
 class Step(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -75,6 +83,31 @@ class ProposedAnalysis(BaseModel):
     missing_fact: str | None
     clarification_question: str | None
     explanation: str
+
+class ProposedStemInterpretation(ProposedInterpretation):
+    stem_quote: str
+    target: RequestedQuantity
+    contradicts_stem: bool
+    intermediate_only: bool
+    requires_calculation: bool
+
+class ProposedStemAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requested_quote: str | None
+    target: RequestedQuantity | None
+    explicit_constraints: list[str]
+    open_phrases: list[str]
+    interpretations: list[ProposedStemInterpretation]
+    status: Literal["clear", "ambiguous", "missing_information", "unsupported"]
+    ambiguous_phrase: str | None
+    ambiguity_source: Literal["question", "answer_options"] | None = None
+    missing_fact: str | None
+    clarification_question: str | None
+    explanation: str
+
+class AlternativeReview(BaseModel):
+    ambiguous_phrase: str | None
+    alternative: ProposedStemInterpretation | None
 
 class ProposedRewrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
