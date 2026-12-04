@@ -126,6 +126,8 @@ def split_questions(text: str) -> list[str]:
         numbered = bool(_NUMBERED.match(line))
         if current and (numbered or (_QUESTION_END.search(current[-1]) and not _is_answer_line(line))):
             flush()
+        if not current and numbered:
+            line = _NUMBERED.sub("", line, count=1).strip()
         current.append(line)
     flush()
     if not questions:

@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import field_validator
-from .provider import GroqProvider, ServiceError
+from .provider import GroqProvider, GeminiProvider, Provider, ServiceError
 from .schemas import Analysis, AnalyzeRequest, RewriteRequest, RewriteResponse, FileAnalysisResponse
 from .service import AnalysisService
 from .file_processing import MAX_FILE_BYTES, FileInputError, extract_text, split_questions
@@ -25,9 +25,16 @@ class ValidRewriteRequest(RewriteRequest):
         if not value.strip(): raise ValueError("field must not be blank")
         return value
 
+def get_default_provider() -> Provider:
+    provider_type = os.getenv("LLM_PROVIDER", "").strip().lower()
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()
+    if provider_type == "gemini" or (gemini_key and provider_type != "groq"):
+        return GeminiProvider()
+    return GroqProvider()
+
 def create_app(service: AnalysisService | None = None) -> FastAPI:
     app = FastAPI(title="Jawaban API", version="0.1.0")
-    app.state.service = service or AnalysisService(GroqProvider())
+    app.state.service = service or AnalysisService(get_default_provider())
     origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "").split(",") if x.strip()]
     if origins:
         app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])

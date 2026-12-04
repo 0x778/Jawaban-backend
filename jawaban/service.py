@@ -12,6 +12,8 @@ from .schemas import (
 from .option_checks import answers_equivalent, compare_choices
 
 
+_NUMBER_PREFIX_RE = re.compile(r"^(?:س(?:ؤال)?\s*)?[0-9٠-٩۰-۹]+[).:،-]\s*")
+
 def _has_text(value: str | None) -> bool:
     return bool(value and value.strip())
 
@@ -190,24 +192,26 @@ class AnalysisService:
         return questions
 
     async def rewrite(self, problem: str, intended_meaning: str):
+        clean_problem = _NUMBER_PREFIX_RE.sub("", problem).strip()
         for corrective in (False, True):
             try:
                 proposed = await self.provider.rewrite(problem, intended_meaning, corrective=corrective)
                 if not isinstance(proposed, ProposedRewrite):
                     proposed = ProposedRewrite.model_validate(proposed)
                 revised = proposed.rewritten_problem.strip()
+                clean_revised = _NUMBER_PREFIX_RE.sub("", revised).strip()
                 if not revised or len(revised) > MAX_PROBLEM_LENGTH:
                     raise VerificationError("invalid rewrite length")
-                original_numbers = Counter(numeric_tokens(problem))
-                revised_numbers = Counter(numeric_tokens(revised))
+                original_numbers = Counter(numeric_tokens(clean_problem))
+                revised_numbers = Counter(numeric_tokens(clean_revised))
                 allowed_numbers = Counter(numeric_tokens(intended_meaning))
                 if original_numbers - revised_numbers or revised_numbers - original_numbers - allowed_numbers:
                     raise VerificationError("rewrite changed numeric facts")
-                original_words = _content_words(problem)
-                revised_words = _content_words(revised)
+                original_words = _content_words(clean_problem)
+                revised_words = _content_words(clean_revised)
                 if original_words and sum((original_words & revised_words).values()) / sum(original_words.values()) < 0.55:
                     raise VerificationError("rewrite discarded context")
-                return revised, await self.analyze(revised)
+                return revised, await self.analyze(clean_revised)
             except (ValueError, ValidationError, VerificationError):
                 if corrective:
                     raise ServiceError("analysis_unavailable")
