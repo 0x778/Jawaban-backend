@@ -20,7 +20,7 @@ def _has_text(value: str | None) -> bool:
     return bool(value and value.strip())
 
 
-_ALIF_MAP = str.maketrans("أإآ", "ااا")
+_ALIF_MAP = str.maketrans("أإآىة", "ااايه")
 
 
 def _norm_quote(value: str) -> str:
