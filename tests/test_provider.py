@@ -234,3 +234,56 @@ def test_open_referent_can_resolve_differently_per_reading(monkeypatch, choices)
     assert {(item["target"]["applies_to"], item["answer"]) for item in result["interpretations"]} == {
         ("حقيبة ندى", "سوداء"), ("حقيبة سارة", "خضراء"),
     }
+
+
+def test_gemini_falls_back_on_rate_limit_and_cools_down_model(monkeypatch):
+    from jawaban.provider import GeminiProvider
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    models_called = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        models_called.append(payload["model"])
+        if payload["model"] == "gemini-3.5-flash":
+            return httpx.Response(429, json={"error": {"code": 429}})
+        return completion({"rewritten_problem": "سؤال واضح"})
+
+    provider = GeminiProvider(transport=httpx.MockTransport(handler))
+    first = asyncio.run(provider.rewrite("2. سؤال", "المقصود"))
+    second = asyncio.run(provider.rewrite("3. سؤال", "المقصود"))
+    assert first.rewritten_problem == "سؤال واضح"
+    assert second.rewritten_problem == "سؤال واضح"
+    # Second call skips cooled-down gemini-3.5-flash and goes straight to gemini-3.5-flash-lite
+    assert models_called == ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+
+
+def test_corrective_verify_stem_tolerates_diacritics_and_open_phrases(monkeypatch):
+    from jawaban.schemas import ProposedStemAnalysis
+    from jawaban.service import verify_stem
+
+    stem = "دفع كل واحد من أربعة أصدقاء ١٥ ريالًا للنقل."
+    target = {"quantity": "المبلغ", "applies_to": "الأصدقاء", "scope": "total"}
+    proposed = ProposedStemAnalysis.model_validate({
+        "requested_quote": "دفع كل واحد من اربعة اصدقاء",
+        "target": target,
+        "explicit_constraints": ["١٥ ريالا للنقل"],
+        "open_phrases": ["كل واحد"],
+        "interpretations": [
+            stem_reading("total", target, "١٥ ريالا للنقل", "60", "حساب الإجمالي",
+                         steps=[step("multiply", literal(15), literal(4, "أربعة"))]),
+        ],
+        "status": "clear",
+        "ambiguous_phrase": None,
+        "ambiguity_source": None,
+        "missing_fact": None,
+        "clarification_question": None,
+        "explanation": "سؤال واضح",
+    })
+    res = verify_stem(proposed, stem, corrective=True)
+    assert res.status == "clear"
+    assert res.interpretations[0].answer == "60"

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from typing import Protocol, TypeVar
 
 import httpx
@@ -150,10 +151,28 @@ class GroqProvider:
         return await self._generate(system, user, ProposedRewrite)
 
 
+_GEMINI_VERBATIM_HINT = (
+    "\nتنبيه صارم للاقتباسات والحقول: كل نص تضعه في requested_quote وexplicit_constraints وopen_phrases "
+    "وstem_quote وambiguous_phrase يجب أن يكون مقطعًا حرفيًا متصلًا من المتن دون أي اختصار (...) ودون إضافة أو تعديل كلمة. "
+    "إذا كانت الحالة clear فاجعل open_phrases=[]، وإذا حدّدت quantity أو applies_to في target العام فانسخ النص نفسه حرفيًا داخل target لكل قراءة."
+)
+
+
 class GeminiProvider:
+    _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()
-        self.model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+        primary = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+        fallbacks_env = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite")
+        models = [primary]
+        for item in fallbacks_env.split(","):
+            name = item.strip()
+            if name and name not in models:
+                models.append(name)
+        self.models = models
+        self.model = primary
+        self._cooldown_until: dict[str, float] = {}
         try:
             self.timeout = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "90"))
         except ValueError as exc:
@@ -161,12 +180,53 @@ class GeminiProvider:
         if not 0 < self.timeout <= 180:
             raise ValueError("GEMINI_TIMEOUT_SECONDS must be between 0 and 180")
         self.transport = transport
+        self._groq_fallback = GroqProvider(transport=transport) if os.getenv("GROQ_API_KEY", "").strip() else None
+
+    def _active_models(self) -> list[str]:
+        now = time.monotonic()
+        ready = [m for m in self.models if self._cooldown_until.get(m, 0.0) <= now]
+        return ready or list(self.models)
+
+    async def _post_model(
+        self, client: httpx.AsyncClient, model: str, payload: dict,
+    ) -> tuple[httpx.Response | None, str | None]:
+        """Try one Gemini model; returns (response, error_code) where error_code is None on HTTP 200."""
+        req_payload = {**payload, "model": model}
+        for attempt in range(2):
+            try:
+                response = await client.post(
+                    self._ENDPOINT,
+                    json=req_payload,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                )
+                status = response.status_code
+                if status == 200:
+                    return response, None
+                if status == 429:
+                    self._cooldown_until[model] = time.monotonic() + 60.0
+                    return None, "model_rate_limited"
+                if status in (500, 502, 503, 504) and attempt == 0:
+                    await asyncio.sleep(1.5)
+                    continue
+                if status in (408, 504):
+                    return None, "model_timeout"
+                return None, "analysis_unavailable"
+            except httpx.TimeoutException:
+                if attempt == 0:
+                    await asyncio.sleep(1.5)
+                    continue
+                return None, "model_timeout"
+            except httpx.HTTPError:
+                if attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+                return None, "analysis_unavailable"
+        return None, "analysis_unavailable"
 
     async def _generate(self, system: str, user: str, schema: type[T], *, review: bool = False) -> T:
         if not self.api_key:
             raise ServiceError("analysis_unavailable")
         payload = {
-            "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "response_format": {
                 "type": "json_schema",
@@ -179,46 +239,20 @@ class GeminiProvider:
             "temperature": 0.5,
         }
         timeout = min(self.timeout, 30.0) if review else self.timeout
-        remaining_wait = 20.0 if review else 55.0
+        last_error = "analysis_unavailable"
         response = None
-        last_status = None
         async with httpx.AsyncClient(timeout=timeout, transport=self.transport) as client:
-            for attempt in range(4):
-                try:
-                    response = await client.post(
-                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                        json=payload,
-                        headers={"Authorization": f"Bearer {self.api_key}"},
-                    )
-                    last_status = response.status_code
-                    if response.status_code not in (429, 500, 502, 503, 504) or attempt == 3:
-                        break
-                    try:
-                        delay = float(response.headers.get("Retry-After", ""))
-                    except ValueError:
-                        delay = max(2.0 ** (attempt + 1), 2.0)
-                    if delay > remaining_wait:
-                        break
-                    remaining_wait -= delay
-                    await asyncio.sleep(delay)
-                except httpx.TimeoutException:
-                    if attempt == 3 or remaining_wait < 3.0:
-                        raise ServiceError("model_timeout") from None
-                    delay = max(2.0 ** (attempt + 1), 3.0)
-                    remaining_wait -= delay
-                    await asyncio.sleep(delay)
-                except httpx.HTTPError as exc:
-                    if attempt == 3:
-                        raise ServiceError("analysis_unavailable") from exc
-                    await asyncio.sleep(2.0)
+            for model in self._active_models():
+                resp, err = await self._post_model(client, model, payload)
+                if resp is not None:
+                    response = resp
+                    break
+                if err:
+                    last_error = err
         if response is None:
-            raise ServiceError("analysis_unavailable")
-        if last_status == 429:
-            raise ServiceError("model_rate_limited")
-        if last_status in (408, 504):
-            raise ServiceError("model_timeout")
-        if last_status != 200:
-            raise ServiceError("analysis_unavailable")
+            if self._groq_fallback is not None:
+                return await self._groq_fallback._generate(system, user, schema, review=review)
+            raise ServiceError(last_error)
         try:
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") not in ("stop", None):
@@ -228,7 +262,7 @@ class GeminiProvider:
             raise ValueError("invalid model output") from exc
 
     async def analyze(self, problem: str, corrective: bool = False) -> ProposedStemAnalysis:
-        system = _RULES
+        system = _RULES + _GEMINI_VERBATIM_HINT
         if corrective:
             system += "\n" + _CORRECTIVE_RULES
         return await self._generate(system, problem, ProposedStemAnalysis)

@@ -13,9 +13,30 @@ from .option_checks import answers_equivalent, compare_choices
 
 
 _NUMBER_PREFIX_RE = re.compile(r"^(?:س(?:ؤال)?\s*)?[0-9٠-٩۰-۹]+[).:،-]\s*")
+_DIACRITICS_RE = re.compile(r"[\u0640\u064b-\u0652\u0670]")
+
 
 def _has_text(value: str | None) -> bool:
     return bool(value and value.strip())
+
+
+_ALIF_MAP = str.maketrans("أإآ", "ااا")
+
+
+def _norm_quote(value: str) -> str:
+    text = unicodedata.normalize("NFC", value)
+    text = _DIACRITICS_RE.sub("", text).translate(_ALIF_MAP).strip(" .،؛…")
+    return " ".join(text.split())
+
+
+def _quote_in_stem(quote: str, stem: str) -> bool:
+    """Match verbatim substrings, allowing minor whitespace/diacritic variations."""
+    if not quote or not quote.strip():
+        return False
+    if quote in stem:
+        return True
+    norm_q = _norm_quote(quote)
+    return len(norm_q) >= 2 and norm_q in _norm_quote(stem)
 
 def _content_words(value: str) -> Counter[str]:
     normalized = "".join(c for c in unicodedata.normalize("NFKD", value.lower()) if not unicodedata.combining(c))
@@ -42,7 +63,7 @@ def _validated_analysis(
         if len(items) != 1 or proposed.ambiguous_phrase is not None or proposed.ambiguity_source is not None or proposed.missing_fact is not None or proposed.clarification_question is not None:
             raise VerificationError("invalid clear fields")
     elif status == "ambiguous":
-        if len(items) != 2 or not _has_text(proposed.ambiguous_phrase) or proposed.ambiguous_phrase not in problem or proposed.missing_fact is not None or proposed.clarification_question is not None:
+        if len(items) != 2 or not _has_text(proposed.ambiguous_phrase) or not _quote_in_stem(proposed.ambiguous_phrase, problem) or proposed.missing_fact is not None or proposed.clarification_question is not None:
             raise VerificationError("invalid ambiguity fields")
         if proposed.ambiguity_source == "answer_options":
             if not all(_has_text(item.option_quote) and item.option_quote in problem for item in items):
@@ -81,10 +102,15 @@ def _same_target(requested: RequestedQuantity, candidate: RequestedQuantity) -> 
     return candidate.scope != "unspecified" and (requested.scope == "unspecified" or requested.scope == candidate.scope)
 
 
-def verify_stem(proposed: ProposedStemAnalysis, stem: str) -> Analysis:
+def verify_stem(proposed: ProposedStemAnalysis, stem: str, *, corrective: bool = False) -> Analysis:
     if proposed.ambiguity_source == "answer_options":
         raise VerificationError("stem analysis cannot classify answer choices")
-    if any(not quote.strip() or quote not in stem for quote in (*proposed.explicit_constraints, *proposed.open_phrases)):
+    if corrective:
+        valid_constraints = [c for c in proposed.explicit_constraints if _quote_in_stem(c, stem)]
+        valid_open = [o for o in proposed.open_phrases if _quote_in_stem(o, stem)]
+        if len(valid_constraints) != len(proposed.explicit_constraints) or len(valid_open) != len(proposed.open_phrases):
+            proposed = proposed.model_copy(update={"explicit_constraints": valid_constraints, "open_phrases": valid_open})
+    elif any(not _quote_in_stem(quote, stem) for quote in (*proposed.explicit_constraints, *proposed.open_phrases)):
         raise VerificationError("constraints and open phrases need verbatim stem quotes")
     if proposed.status in {"missing_information", "unsupported"}:
         return verify(proposed, stem)
@@ -93,18 +119,18 @@ def verify_stem(proposed: ProposedStemAnalysis, stem: str) -> Analysis:
     quote = proposed.requested_quote
     if target is None or any(value is not None and not value.strip() for value in (target.quantity, target.applies_to)):
         raise VerificationError("requested target must name fixed fields and leave unresolved fields null")
-    if not quote or not quote.strip() or quote not in stem:
+    if not quote or not _quote_in_stem(quote, stem):
         raise VerificationError("requested quantity needs a verbatim stem quote")
 
     readings = [
         item for item in proposed.interpretations
-        if item.stem_quote.strip() and item.stem_quote in stem
+        if _quote_in_stem(item.stem_quote, stem)
         and not item.contradicts_stem and not item.intermediate_only
         and item.option_quote is None and _same_target(target, item.target)
     ]
     if not 1 <= len(readings) <= 2:
         raise VerificationError("expected one or two grounded readings")
-    if len(readings) == 1 and proposed.open_phrases and proposed.status == "clear":
+    if len(readings) == 1 and proposed.open_phrases and proposed.status == "clear" and not corrective:
         raise VerificationError("test the alternative for each open phrase before returning clear")
 
     verified = []
@@ -165,7 +191,7 @@ class AnalysisService:
             try:
                 proposed = await self.provider.analyze(stem, corrective=corrective)
                 if isinstance(proposed, ProposedStemAnalysis):
-                    analysis = verify_stem(proposed, stem)
+                    analysis = verify_stem(proposed, stem, corrective=corrective)
                     if analysis.status == "clear":
                         analysis = await self._review_clear(proposed, stem, analysis)
                 else:
